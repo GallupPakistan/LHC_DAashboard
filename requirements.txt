@@ -1,8 +1,8 @@
-streamlit
+streamlit==1.60.0
+starlette<1.4.0
 plotly
 openpyxl
 numpy
-pandas
+pandas>=3.0
+pyarrow
 matplotlib
-streamlit==1.60.0
-starlette<1.4.0

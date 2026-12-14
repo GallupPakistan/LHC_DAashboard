@@ -138,6 +138,14 @@ if __name__ == "__main__":
     if df.empty:
         print(f"⚠️ No rows scraped for {date_used}. Site may be down/unchanged. Leaving {MASTER_FILE} untouched.")
     else:
+        tmp = "combined_data.tmp.xlsx"
         combined = merge_into_master(df, f"LHC_{date_used}.xlsx")
-        combined.to_excel(MASTER_FILE, index=False)
+        combined.to_excel(tmp, index=False, engine="openpyxl")
+        os.replace(tmp, MASTER_FILE)
+
+        # Dashboard ke liye fast parquet bhi atomically regenerate karein
+        from prep_data import build, PARQUET
+        ptmp = PARQUET + ".tmp"
+        build(combined.copy()).to_parquet(ptmp, compression="zstd", index=False)
+        os.replace(ptmp, PARQUET)
         print(f"✅ {MASTER_FILE} updated — {len(df)} new rows scraped, {len(combined)} total rows.")

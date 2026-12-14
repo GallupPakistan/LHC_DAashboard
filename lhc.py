@@ -211,67 +211,15 @@ _AX = dict(xaxis=dict(showgrid=False, zeroline=False),
 # ─────────────────────────────────────────────
 # DATA LOADING & PREPROCESSING
 # ─────────────────────────────────────────────
-@st.cache_data(ttl=3600, show_spinner="Loading court data…")
+@st.cache_resource(show_spinner="Loading court data…")
 def load_data():
-    df = pd.read_excel("combined_data.xlsx")
-
-    # Parse hearing date
-    df["Hearing Date"] = pd.to_datetime(df["Hearing Date"], dayfirst=True, errors="coerce")
-    df["Date_Str"] = df["Hearing Date"].dt.strftime("%d %b %Y")
-    df["Month"]    = df["Hearing Date"].dt.strftime("%b %Y")
-    df["YearMonth"] = df["Hearing Date"].dt.to_period("M").astype(str)
-    df["Week"]     = df["Hearing Date"].dt.isocalendar().week.astype(str)
-
-    # Clean up category groups
-    df["Cat_Group"] = df["Category"].str.split(" - ").str[0].str.strip()
-    df["Cat_Group"] = df["Cat_Group"].apply(lambda x:
-        "Writ Petition"  if str(x).startswith("Writ") else
-        "Civil"          if str(x).startswith("Civil") else
-        "Criminal"       if str(x).startswith("Crl") or str(x).startswith("Criminal") else
-        "Tax / Revenue"  if str(x).startswith("Tax") or str(x) in ["ITR (Income Tax Reference)", "STR (Sales Tax Reference)", "C.Ref. (Customs Reference)"] else
-        "ICA"            if str(x).startswith("ICA") or str(x).startswith("I.C.A") else
-        "Commercial"     if str(x).startswith("Commercial") or str(x).startswith("C.O.") else
-        "First Appeal"   if str(x).startswith("RFA") or str(x).startswith("Regular First Appeal") or str(x).startswith("First Appeal") else
-        "Murder Ref."    if str(x).startswith("Murder") else
-        "Misc / Others"  if str(x) in ["PLA-Others", "Execution First Appeal", "Execution Application",
-                                         "Review Application(Writ-Civil)-Others", "PSLA-Against Acquittal-PPC"] else
-        "Misc / Others"
-    )
-
-    # Clean remarks - fully decoded
-    def map_remark(x):
-        raw = str(x).strip().upper() if pd.notna(x) else ""
-        if raw == "" or raw == "NAN":               return "Not Specified"
-        if raw.startswith("FC") or raw == "AUTO":   return "Final Category (FC)"
-        if "STAY" in raw:                           return "Stay Order"
-        if raw.startswith("SOC") or raw == "SC":    return "Show Cause"
-        if "PART" in raw:                           return "Part-Heard"
-        if raw in ["DR", "DAILY ROSTER"]:           return "Daily Roster"
-        if raw == "D" or raw == "D*" or raw == "D:": return "Disposal (D)"
-        if raw.startswith("RPFC"):                  return "RP + Final Category"
-        if raw.startswith("RFC"):                   return "Returned for Compliance"
-        if raw.startswith("RP"):                    return "Returned / Adjourned (RP)"
-        if raw == "NOMINATED":                      return "Nominated Case"
-        if raw == "LIFE":                           return "Life Imprisonment Matter"
-        if raw in ["DEH", "DE.H", "E.H"]:          return "Death / Extreme Hardship"
-        if raw == "LIMITATION":                     return "Limitation Matter"
-        if raw == "WARRANTS":                       return "Warrants Issued"
-        if raw in ["COMPROMISE", "COMROMISE"]:      return "Compromise"
-        if raw == "RESTORATION":                    return "Restoration"
-        if raw == "CITATION":                       return "Citation"
-        if raw == "OFFICE REPORT":                  return "Office Report"
-        return "Other Notation"
-
-    df["Remark_Group"] = df["Remarks"].apply(map_remark)
-
-    # Extract short justice name
-    df["Justice_Short"] = df["Justice"].str.extract(r"Mr\. Justice (.+?) \|")[0]
-    df["Justice_Short"] = df["Justice_Short"].fillna(df["Justice"].str[:40])
-
-    # Lawyer count per case
-    df["Lawyer_Count"] = df["Lawyer"].fillna("").apply(lambda x: len([l for l in str(x).split("]") if l.strip()]) if "[" in str(x) else (1 if x.strip() else 0))
-
-    return df
+    # cache_resource: ek hi shared copy (cache_data har rerun par poora df copy karta tha)
+    # NOTE: df ko kabhi in-place modify mat karein.
+    import os
+    if os.path.exists("combined_data.parquet"):
+        return pd.read_parquet("combined_data.parquet")
+    from prep_data import build            # fallback: pehli dafa xlsx se
+    return build(pd.read_excel("combined_data.xlsx"))
 
 df = load_data()
 
@@ -325,7 +273,7 @@ with st.sidebar:
 # ─────────────────────────────────────────────
 # APPLY FILTERS
 # ─────────────────────────────────────────────
-fdf = df.copy()
+fdf = df   # copy nahi -- neeche filters naya slice banate hain
 if sel_city   != "All": fdf = fdf[fdf["Court Location"] == sel_city]
 if sel_bench  != "All": fdf = fdf[fdf["Bench Type"]     == sel_bench]
 if sel_cat    != "All": fdf = fdf[fdf["Cat_Group"]       == sel_cat]
@@ -460,7 +408,7 @@ with tabs[0]:
         leg_data.columns = ["Type", "Count"]
         leg_data["Pct"] = (leg_data["Count"] / leg_data["Count"].sum() * 100).round(1)
         # Rename "Unknown" and "Judgement Reserved Cases" for clarity
-        leg_data["Type"] = leg_data["Type"].replace({
+        leg_data["Type"] = leg_data["Type"].astype(str).replace({
             "Unknown": "Unclassified",
             "Judgement Reserved Cases": "Judgement Reserved"
         })
@@ -511,7 +459,7 @@ with tabs[0]:
         rem_data.columns = ["Remark", "Count"]
 
         # Merge "Other Notation" (from map_remark) into one clean bucket before display
-        rem_data["Remark"] = rem_data["Remark"].replace({
+        rem_data["Remark"] = rem_data["Remark"].astype(str).replace({
             "Other Notation":  "Misc. Notations",
             "Other Notations": "Misc. Notations",
         })
