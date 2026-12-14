@@ -1,3 +1,4 @@
+import textwrap
 import streamlit as st
 import pandas as pd
 import plotly.express as px
@@ -208,6 +209,52 @@ LEGEND_H       = dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientati
 _AX = dict(xaxis=dict(showgrid=False, zeroline=False),
            yaxis=dict(showgrid=True, gridcolor="#EDE7D9", zeroline=False))
 
+
+def _wrap(v, width):
+    return "<br>".join(textwrap.wrap(str(v), width)) or str(v)
+
+
+def show_chart(fig):
+    """Draw a Plotly chart so that no label gets cut off."""
+    fig.update_xaxes(automargin=True)
+    fig.update_yaxes(automargin=True)
+    fig.update_traces(cliponaxis=False, selector=dict(type="bar"))
+    fig.update_traces(automargin=True, selector=dict(type="pie"))
+
+    bars = [t for t in fig.data if t.type == "bar"]
+    if bars:
+        horizontal = bars[0].orientation == "h"
+
+        # Wrap long category names onto several lines instead of cutting them
+        names = list(dict.fromkeys(
+            v for t in bars for v in (t.y if horizontal else t.x) if isinstance(v, str)))
+        width = 34 if horizontal else 14
+        if any(len(n) > width for n in names):
+            axis = fig.update_yaxes if horizontal else fig.update_xaxes
+            axis(tickmode="array", tickvals=names, ticktext=[_wrap(n, width) for n in names])
+            if horizontal:
+                lines = max(_wrap(n, width).count("<br>") + 1 for n in names)
+                needed = len(names) * (15 * lines + 8) + 100
+                fig.update_layout(height=max(fig.layout.height or 450, needed))
+
+        # Leave empty space after the longest bar for its value label
+        if any(t.textposition == "outside" for t in bars):
+            top = max(max(t.x if horizontal else t.y) for t in bars)
+            if horizontal:
+                fig.update_xaxes(range=[0, top * 1.4])
+            else:
+                fig.update_yaxes(range=[0, top * 1.2])
+
+    # Horizontal legends go above the plot so they never sit on the axis labels
+    if fig.layout.legend.orientation == "h" and not any(t.type == "pie" for t in fig.data):
+        fig.update_layout(
+            legend=dict(x=0, xanchor="left", y=1.02, yanchor="bottom", title_side="top"),
+            margin=dict(t=110 if fig.layout.title.text else 80, b=10))
+        if fig.layout.title.text:
+            fig.update_layout(title=dict(y=0.98, yanchor="top"))
+
+    st.plotly_chart(fig, width='stretch')
+
 # ─────────────────────────────────────────────
 # DATA LOADING & PREPROCESSING
 # ─────────────────────────────────────────────
@@ -381,7 +428,7 @@ with tabs[0]:
     ))
     fig_timeline.update_layout(**CHART_LAYOUT, **_AX, height=280, margin=_MARGIN, title="", showlegend=True,
                                  legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=1.08))
-    st.plotly_chart(fig_timeline, width='stretch')
+    show_chart(fig_timeline)
 
     c1, c2, c3 = st.columns(3)
 
@@ -397,10 +444,10 @@ with tabs[0]:
                          hover_data={"Count": True, "Pct": True})
         fig_cat.update_traces(textposition="outside", cliponaxis=False)
         fig_cat.update_layout(**CHART_LAYOUT, height=320, coloraxis_showscale=False,
-                               legend=LEGEND_DEFAULT, margin=dict(l=10, r=180, t=30, b=10))
+                               legend=LEGEND_DEFAULT, margin=dict(l=10, r=10, t=30, b=10))
         fig_cat.update_xaxes(showgrid=False, zeroline=False)
         fig_cat.update_yaxes(categoryorder="total ascending", showgrid=False, zeroline=False)
-        st.plotly_chart(fig_cat, width='stretch')
+        show_chart(fig_cat)
 
     with c2:
         st.markdown('<div class="section-title">Cause List Distribution</div>', unsafe_allow_html=True)
@@ -431,7 +478,7 @@ with tabs[0]:
                                    itemwidth=80,
                                ),
                                margin=dict(l=10, r=10, t=20, b=80))
-        st.plotly_chart(fig_leg, width='stretch')
+        show_chart(fig_leg)
 
     with c3:
         st.markdown('<div class="section-title">Bench Type Breakdown</div>', unsafe_allow_html=True)
@@ -450,7 +497,7 @@ with tabs[0]:
                                  margin=dict(l=10, r=10, t=30, b=60))
         fig_bench.update_xaxes(showgrid=False, zeroline=False, tickangle=-15)
         fig_bench.update_yaxes(showgrid=True, gridcolor="#EDE7D9", zeroline=False)
-        st.plotly_chart(fig_bench, width='stretch')
+        show_chart(fig_bench)
 
     c4, c5 = st.columns(2)
     with c4:
@@ -498,17 +545,13 @@ with tabs[0]:
         fig_rem.update_traces(textposition="outside", cliponaxis=False,
                                textfont=dict(size=10))
         fig_rem.update_layout(**CHART_LAYOUT, height=380, showlegend=False, legend=LEGEND_DEFAULT,
-                               margin=dict(l=10, r=10, t=50, b=160))
+                               margin=dict(l=10, r=10, t=50, b=10))
         fig_rem.update_xaxes(showgrid=False, zeroline=False,
                               tickangle=-40, tickfont=dict(size=9),
                               automargin=True, title_text="")
         fig_rem.update_yaxes(showgrid=True, gridcolor="#EDE7D9", zeroline=False)
-        fig_rem.add_annotation(
-            text="<b>Key:</b>  FC = Final Category  |  D = Disposal  |  RP = Returned/Adjourned  |  SOC = Show Cause  |  Misc. = Low-frequency notations grouped",
-            xref="paper", yref="paper", x=0, y=-0.62,
-            showarrow=False, font=dict(size=8.5, color="#777"), align="left"
-        )
-        st.plotly_chart(fig_rem, width='stretch')
+        show_chart(fig_rem)
+        st.caption("**Key:** FC = Final Category | D = Disposal | RP = Returned/Adjourned | SOC = Show Cause | Misc. = Low-frequency notations grouped")
 
     with c5:
         st.markdown('<div class="section-title">Hearing Day Patterns</div>', unsafe_allow_html=True)
@@ -516,7 +559,7 @@ with tabs[0]:
         day_data = fdf["Hearing Day"].value_counts().reindex(day_order).fillna(0).reset_index()
         day_data.columns = ["Day", "Count"]
         day_data["Pct"] = (day_data["Count"] / day_data["Count"].sum() * 100).round(1)
-        day_data["Label"] = day_data.apply(lambda r: f"{int(r['Count']):,}\n({r['Pct']}%)", axis=1)
+        day_data["Label"] = day_data.apply(lambda r: f"{int(r['Count']):,}<br>({r['Pct']}%)", axis=1)
         day_data["Day_Short"] = day_data["Day"].str[:3]  # Mon, Tue etc.
         fig_day = px.bar(day_data, x="Day", y="Count",
                          color="Count", color_continuous_scale=[[0, "#C8D4E8"], [1, NAVY]],
@@ -529,7 +572,7 @@ with tabs[0]:
         fig_day.update_xaxes(showgrid=False, zeroline=False)
         fig_day.update_yaxes(showgrid=True, gridcolor="#EDE7D9", zeroline=False,
                               title="Number of Cases")
-        st.plotly_chart(fig_day, width='stretch')
+        show_chart(fig_day)
 
 # ══════════════════════════════════════════════
 # TAB 2 — DAILY CAUSE LIST
@@ -574,7 +617,7 @@ with tabs[1]:
             fig_cd.update_traces(textposition="outside")
             fig_cd.update_layout(**CHART_LAYOUT, **_AX, height=380, margin=_MARGIN, coloraxis_showscale=False, legend=LEGEND_DEFAULT)
             fig_cd.update_yaxes(categoryorder="total ascending")
-            st.plotly_chart(fig_cd, width='stretch')
+            show_chart(fig_cd)
 
         with cl2:
             st.markdown('<div class="section-title">Case Type Breakdown</div>', unsafe_allow_html=True)
@@ -584,7 +627,7 @@ with tabs[1]:
                             color_discrete_sequence=PALETTE, hole=0.5)
             fig_td.update_traces(textinfo="label+value", pull=[0.04]*len(type_day))
             fig_td.update_layout(**CHART_LAYOUT, **_AX, height=380, margin=_MARGIN, showlegend=True, legend=LEGEND_DEFAULT)
-            st.plotly_chart(fig_td, width='stretch')
+            show_chart(fig_td)
 
         st.markdown('<div class="section-title">Hearing Schedule Detail</div>', unsafe_allow_html=True)
         display_cols = ["Court Location", "Bench Type", "Justice_Short", "Court", "Legends", "Cat_Group", "Case#", "Title", "Lawyer", "Remark_Group"]
@@ -625,7 +668,7 @@ with tabs[2]:
         fig_j.update_layout(**CHART_LAYOUT, **_AX, height=520, margin=_MARGIN, coloraxis_colorbar=dict(title="Avg/Day"),
                              legend=LEGEND_DEFAULT)
         fig_j.update_yaxes(categoryorder="total ascending")
-        st.plotly_chart(fig_j, width='stretch')
+        show_chart(fig_j)
 
     with jc2:
         st.markdown('<div class="section-title">Workload Efficiency Bubble</div>', unsafe_allow_html=True)
@@ -638,7 +681,7 @@ with tabs[2]:
                                      "Cases_Per_Day": "Cases per Day",
                                      "Stay_Pct": "Stay %"})
         fig_bub.update_layout(**CHART_LAYOUT, **_AX, height=520, margin=_MARGIN, legend=LEGEND_DEFAULT)
-        st.plotly_chart(fig_bub, width='stretch')
+        show_chart(fig_bub)
 
     st.markdown('<div class="section-title">Judge-wise Case Category Distribution (Top 10)</div>', unsafe_allow_html=True)
     top10_j = judge_df.nlargest(10, "Total_Cases")["Justice_Short"].tolist()
@@ -648,12 +691,12 @@ with tabs[2]:
                       labels={"Justice_Short": "Justice", "Count": "Cases", "Cat_Group": "Category"})
     fig_jcat.update_layout(**CHART_LAYOUT, **_AX, height=360, margin=_MARGIN, xaxis_tickangle=-25,
                             legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.25))
-    st.plotly_chart(fig_jcat, width='stretch')
+    show_chart(fig_jcat)
 
     st.markdown('<div class="section-title">Most Repeatedly Heard Cases (Per Justice)</div>', unsafe_allow_html=True)
     rep_cases = fdf.groupby(["Title", "Justice_Short"]).size().reset_index(name="Hearings")
     rep_cases = rep_cases.nlargest(15, "Hearings")
-    rep_cases["Short_Title"] = rep_cases["Title"].str[:55] + "…"
+    rep_cases["Short_Title"] = rep_cases["Title"]
     fig_rep = px.bar(rep_cases, y="Short_Title", x="Hearings", orientation="h",
                      color="Justice_Short", color_discrete_sequence=PALETTE,
                      text="Hearings")
@@ -661,7 +704,7 @@ with tabs[2]:
     fig_rep.update_layout(**CHART_LAYOUT, **_AX, height=450, margin=_MARGIN,
                            showlegend=True, legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.22))
     fig_rep.update_yaxes(categoryorder="total ascending")
-    st.plotly_chart(fig_rep, width='stretch')
+    show_chart(fig_rep)
 
     with st.expander("📊 Full Judge Statistics Table"):
         st.dataframe(judge_df.sort_values("Total_Cases", ascending=False).reset_index(drop=True),
@@ -685,10 +728,10 @@ with tabs[3]:
                          text="Label")
     fig_cat_vol.update_traces(textposition="outside", cliponaxis=False)
     fig_cat_vol.update_layout(**CHART_LAYOUT, height=340, coloraxis_showscale=False,
-                               margin=dict(l=10, r=210, t=30, b=10))
+                               margin=dict(l=10, r=10, t=30, b=10))
     fig_cat_vol.update_xaxes(showgrid=False, zeroline=False)
     fig_cat_vol.update_yaxes(categoryorder="total ascending", showgrid=False, zeroline=False)
-    st.plotly_chart(fig_cat_vol, width='stretch')
+    show_chart(fig_cat_vol)
 
     # ── Writ vs Other: Proportion over time
     st.markdown('<div class="section-title">Writ vs Other Cases — Proportion Over Time</div>', unsafe_allow_html=True)
@@ -721,7 +764,7 @@ with tabs[3]:
     fig_writ_trend.update_layout(**CHART_LAYOUT, **_AX, height=280, margin=_MARGIN,
                                   yaxis_title="% of Daily Cases",
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=1.08))
-    st.plotly_chart(fig_writ_trend, width='stretch')
+    show_chart(fig_writ_trend)
 
     # ── Writ vs Other stacked bar over time (absolute count)
     fig_writ_stack = go.Figure()
@@ -736,7 +779,7 @@ with tabs[3]:
     fig_writ_stack.update_layout(**CHART_LAYOUT, **_AX, height=250, margin=_MARGIN,
                                   barmode="stack", yaxis_title="Cases",
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=1.08))
-    st.plotly_chart(fig_writ_stack, width='stretch')
+    show_chart(fig_writ_stack)
 
     # ── Which judge hears most Writ Petitions
     st.markdown('<div class="section-title">Which Judge Hears Most Writ Petitions</div>', unsafe_allow_html=True)
@@ -758,7 +801,7 @@ with tabs[3]:
         fig_wj_vol.update_layout(**CHART_LAYOUT, **_AX, height=500, margin=_MARGIN,
                                   coloraxis_showscale=False)
         fig_wj_vol.update_yaxes(categoryorder="total ascending")
-        st.plotly_chart(fig_wj_vol, width='stretch')
+        show_chart(fig_wj_vol)
 
     with wc2:
         st.markdown("**Writ % of Total Caseload (Top 20 by Writ Volume)**", unsafe_allow_html=False)
@@ -772,7 +815,7 @@ with tabs[3]:
         fig_wj_pct.update_layout(**CHART_LAYOUT, **_AX, height=500, margin=_MARGIN,
                                   coloraxis_showscale=False)
         fig_wj_pct.update_yaxes(categoryorder="total ascending")
-        st.plotly_chart(fig_wj_pct, width='stretch')
+        show_chart(fig_wj_pct)
 
     # ── Bench differences for Writ vs Other
     st.markdown('<div class="section-title">Bench Type Differences — Writ vs Other Cases</div>', unsafe_allow_html=True)
@@ -788,11 +831,11 @@ with tabs[3]:
                             text="Count",
                             labels={"Writ_Flag": "Type"})
         fig_bw_abs.update_traces(texttemplate="%{text:,}", textposition="outside")
-        fig_bw_abs.update_layout(**CHART_LAYOUT, **_AX, height=320, margin=dict(l=10,r=10,t=40,b=80),
+        fig_bw_abs.update_layout(**CHART_LAYOUT, **_AX, height=320, margin=dict(l=10,r=10,t=40,b=10),
                                   title="Absolute Count by Bench",
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.3),
                                   xaxis_tickangle=-15)
-        st.plotly_chart(fig_bw_abs, width='stretch')
+        show_chart(fig_bw_abs)
 
     with bc2:
         fig_bw_pct = px.bar(bench_writ_pct, x="Bench Type", y="Pct", color="Writ_Flag",
@@ -800,11 +843,11 @@ with tabs[3]:
                             text="Pct",
                             labels={"Writ_Flag": "Type", "Pct": "%"})
         fig_bw_pct.update_traces(texttemplate="%{text:.1f}%", textposition="inside")
-        fig_bw_pct.update_layout(**CHART_LAYOUT, **_AX, height=320, margin=dict(l=10,r=10,t=40,b=80),
+        fig_bw_pct.update_layout(**CHART_LAYOUT, **_AX, height=320, margin=dict(l=10,r=10,t=40,b=10),
                                   title="% Composition by Bench",
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.3),
                                   xaxis_tickangle=-15)
-        st.plotly_chart(fig_bw_pct, width='stretch')
+        show_chart(fig_bw_pct)
 
     # ── Sub-category drill down (Writ types)
     st.markdown('<div class="section-title">Writ Petition Sub-categories (Top 20)</div>', unsafe_allow_html=True)
@@ -817,10 +860,10 @@ with tabs[3]:
                       text="Label")
     fig_wsub.update_traces(textposition="outside", cliponaxis=False)
     fig_wsub.update_layout(**CHART_LAYOUT, height=520, coloraxis_showscale=False,
-                            margin=dict(l=10, r=220, t=30, b=10))
+                            margin=dict(l=10, r=10, t=30, b=10))
     fig_wsub.update_xaxes(showgrid=False, zeroline=False)
     fig_wsub.update_yaxes(categoryorder="total ascending", showgrid=False, zeroline=False, tickfont=dict(size=10))
-    st.plotly_chart(fig_wsub, width='stretch')
+    show_chart(fig_wsub)
 
     # ── Other top sub-categories selector
     st.markdown('<div class="section-title">Drill into Any Category — Sub-type Breakdown</div>', unsafe_allow_html=True)
@@ -834,10 +877,10 @@ with tabs[3]:
                        text="Label")
     fig_drill.update_traces(textposition="outside", cliponaxis=False)
     fig_drill.update_layout(**CHART_LAYOUT, height=max(300, len(drill_sub) * 28 + 60),
-                             coloraxis_showscale=False, margin=dict(l=10, r=220, t=30, b=10))
+                             coloraxis_showscale=False, margin=dict(l=10, r=10, t=30, b=10))
     fig_drill.update_xaxes(showgrid=False, zeroline=False)
     fig_drill.update_yaxes(categoryorder="total ascending", showgrid=False, zeroline=False, tickfont=dict(size=10))
-    st.plotly_chart(fig_drill, width='stretch')
+    show_chart(fig_drill)
 
     # ── Category by City heatmap (% within city)
     st.markdown('<div class="section-title">Category Mix by City (% within each city)</div>', unsafe_allow_html=True)
@@ -849,7 +892,7 @@ with tabs[3]:
                              aspect="auto", text_auto=True,
                              labels=dict(color="% of Cases"))
     fig_cc_heat.update_layout(**CHART_LAYOUT, height=300, margin=_MARGIN)
-    st.plotly_chart(fig_cc_heat, width='stretch')
+    show_chart(fig_cc_heat)
 
     # ── Monthly category trend
     st.markdown('<div class="section-title">Category Trend by Month</div>', unsafe_allow_html=True)
@@ -860,7 +903,7 @@ with tabs[3]:
     fig_cat_month.update_layout(**CHART_LAYOUT, **_AX, height=360, margin=_MARGIN,
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.2))
     fig_cat_month.update_xaxes(tickangle=-20)
-    st.plotly_chart(fig_cat_month, width='stretch')
+    show_chart(fig_cat_month)
 
 
 # ══════════════════════════════════════════════
@@ -881,7 +924,7 @@ with tabs[4]:
                               hole=0.55)
         fig_city_inf.update_traces(textinfo="label+percent+value", pull=[0.04]*4)
         fig_city_inf.update_layout(**CHART_LAYOUT, **_AX, height=340, margin=_MARGIN, showlegend=False, legend=LEGEND_DEFAULT)
-        st.plotly_chart(fig_city_inf, width='stretch')
+        show_chart(fig_city_inf)
 
     with ic2:
         st.markdown('<div class="section-title">Bench Type by City</div>', unsafe_allow_html=True)
@@ -891,7 +934,7 @@ with tabs[4]:
                         text="Count")
         fig_bc.update_traces(texttemplate="%{text:,}", textposition="outside")
         fig_bc.update_layout(**CHART_LAYOUT, **_AX, height=340, margin=_MARGIN, legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.25))
-        st.plotly_chart(fig_bc, width='stretch')
+        show_chart(fig_bc)
 
     st.markdown('<div class="section-title">Top 15 Busiest Courts</div>', unsafe_allow_html=True)
     court_load = fdf.groupby(["Court Location","Court"]).agg(
@@ -901,7 +944,7 @@ with tabs[4]:
     ).reset_index()
     court_load["Cases_Per_Day"] = (court_load["Cases"]/court_load["Hearing_Days"]).round(1)
     top_courts = court_load.nlargest(15,"Cases")
-    top_courts["Short_Court"] = top_courts["Court"].str[:40]
+    top_courts["Short_Court"] = top_courts["Court"]
 
     fig_courts = px.bar(top_courts, y="Short_Court", x="Cases", orientation="h",
                         color="Court Location",
@@ -911,14 +954,14 @@ with tabs[4]:
     fig_courts.update_layout(**CHART_LAYOUT, **_AX, height=450, margin=_MARGIN,
                               legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, title="City", orientation="h", y=-0.15))
     fig_courts.update_yaxes(categoryorder="total ascending")
-    st.plotly_chart(fig_courts, width='stretch')
+    show_chart(fig_courts)
 
     st.markdown('<div class="section-title">Category Heatmap by City & Bench</div>', unsafe_allow_html=True)
     heat = fdf.groupby(["Court Location","Cat_Group"]).size().unstack(fill_value=0)
     fig_heat = px.imshow(heat, color_continuous_scale=[[0,CREAM],[0.4,GOLD],[1,NAVY]],
                          aspect="auto", text_auto=True)
     fig_heat.update_layout(**CHART_LAYOUT, **_AX, height=280, margin=_MARGIN, legend=LEGEND_DEFAULT)
-    st.plotly_chart(fig_heat, width='stretch')
+    show_chart(fig_heat)
 
 # ══════════════════════════════════════════════
 # TAB 6 — CITY COMPARISON  (was tab 5)
@@ -948,7 +991,7 @@ with tabs[5]:
                            labels={"value":"Cases","variable":"Type","Court Location":"City"})
         fig_ccomp.update_layout(**CHART_LAYOUT, **_AX, height=300, margin=_MARGIN, title="Case Volume Comparison",
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.25))
-        st.plotly_chart(fig_ccomp, width='stretch')
+        show_chart(fig_ccomp)
 
     with cc2:
         fig_radar_data = city_summary.set_index("Court Location")[["Justices","Courts","Hearing_Days","Stay_Pct"]].T
@@ -958,7 +1001,7 @@ with tabs[5]:
                            text="Avg_Daily")
         fig_cbar2.update_traces(texttemplate="%{text:,.0f}", textposition="outside")
         fig_cbar2.update_layout(**CHART_LAYOUT, **_AX, height=300, margin=_MARGIN, title="Avg Cases Per Hearing Day", showlegend=False, legend=LEGEND_DEFAULT)
-        st.plotly_chart(fig_cbar2, width='stretch')
+        show_chart(fig_cbar2)
 
     st.markdown('<div class="section-title">Timeline by City</div>', unsafe_allow_html=True)
     city_time = fdf.groupby(["Hearing Date","Court Location"]).size().reset_index(name="Cases")
@@ -967,7 +1010,7 @@ with tabs[5]:
                             markers=True)
     fig_city_time.update_layout(**CHART_LAYOUT, **_AX, height=320, margin=_MARGIN,
                                   legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.2))
-    st.plotly_chart(fig_city_time, width='stretch')
+    show_chart(fig_city_time)
 
     st.markdown('<div class="section-title">Category Distribution by City</div>', unsafe_allow_html=True)
     city_cat = fdf.groupby(["Court Location","Cat_Group"]).size().reset_index(name="Count")
@@ -977,7 +1020,7 @@ with tabs[5]:
                           text="Pct", labels={"Pct":"%","Court Location":"City","Cat_Group":"Category"})
     fig_city_cat.update_traces(texttemplate="%{text:.1f}%", textposition="inside")
     fig_city_cat.update_layout(**CHART_LAYOUT, **_AX, height=320, margin=_MARGIN, legend=dict(bgcolor="rgba(255,255,255,0.85)", borderwidth=0, orientation="h", y=-0.2))
-    st.plotly_chart(fig_city_cat, width='stretch')
+    show_chart(fig_city_cat)
 
     st.markdown('<div class="section-title">City Summary Table</div>', unsafe_allow_html=True)
     st.dataframe(city_summary.rename(columns={
@@ -1000,7 +1043,7 @@ with tabs[6]:
     lawyer_exp["Primary_Lawyer"] = lawyer_exp["Lawyer"].apply(
         lambda x: str(x).split("]")[-1].strip() if "]" in str(x) else str(x).split(",")[0].strip()
     )
-    lawyer_exp["Primary_Lawyer"] = lawyer_exp["Primary_Lawyer"].str.strip().str[:60]
+    lawyer_exp["Primary_Lawyer"] = lawyer_exp["Primary_Lawyer"].str.strip()
     lawyer_exp = lawyer_exp[lawyer_exp["Primary_Lawyer"].str.len() > 2]
 
     top_lawyers = lawyer_exp["Primary_Lawyer"].value_counts().head(25).reset_index()
@@ -1015,7 +1058,7 @@ with tabs[6]:
         fig_law.update_traces(textposition="outside")
         fig_law.update_layout(**CHART_LAYOUT, **_AX, height=550, margin=_MARGIN, coloraxis_showscale=False, legend=LEGEND_DEFAULT)
         fig_law.update_yaxes(categoryorder="total ascending")
-        st.plotly_chart(fig_law, width='stretch')
+        show_chart(fig_law)
 
     with lc2:
         st.markdown('<div class="section-title">Lawyer Activity by City</div>', unsafe_allow_html=True)
@@ -1027,7 +1070,7 @@ with tabs[6]:
                         text="Unique Lawyers")
         fig_lc.update_traces(texttemplate="%{text:,}", textposition="outside")
         fig_lc.update_layout(**CHART_LAYOUT, **_AX, height=280, margin=_MARGIN, showlegend=False, legend=LEGEND_DEFAULT)
-        st.plotly_chart(fig_lc, width='stretch')
+        show_chart(fig_lc)
 
         st.markdown('<div class="section-title">Category Focus (Top Lawyers)</div>', unsafe_allow_html=True)
         top5_lawyers = top_lawyers["Lawyer"].head(5).tolist()
@@ -1037,7 +1080,7 @@ with tabs[6]:
                           barmode="stack", color_discrete_sequence=PALETTE,
                           labels={"Primary_Lawyer": "", "Cat_Group": "Category"})  # empty x-axis title
         fig_lcat.update_layout(**CHART_LAYOUT, **_AX, height=400,
-                                margin=dict(l=10, r=10, t=30, b=200),
+                                margin=dict(l=10, r=10, t=30, b=10),
                                 xaxis_tickangle=-40,
                                 legend=dict(bgcolor="rgba(255,255,255,0.9)", borderwidth=1,
                                             bordercolor="#DDD",
@@ -1045,7 +1088,7 @@ with tabs[6]:
                                             y=-0.72, yanchor="top", font=dict(size=9),
                                             title=dict(text="Category  ", side="left", font=dict(size=9))))
         fig_lcat.update_xaxes(title_text="")   # remove "Lawyer" axis label entirely
-        st.plotly_chart(fig_lcat, width='stretch')
+        show_chart(fig_lcat)
 
     st.markdown('<div class="section-title">Lawyer Search</div>', unsafe_allow_html=True)
     search_name = st.text_input("🔍 Search Lawyer by Name (partial match OK)", placeholder="e.g. Muhammad Azhar")
