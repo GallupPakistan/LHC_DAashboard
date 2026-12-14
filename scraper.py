@@ -6,6 +6,7 @@ Used by .github/workflows/daily_scrape.yml — no manual run needed once deploye
 import requests
 import datetime
 import pandas as pd
+import numpy as np
 from bs4 import BeautifulSoup
 import random
 import os
@@ -104,14 +105,25 @@ def fetch_cause_list(date_str=None):
     return pd.DataFrame(rows, columns=columns), today
 
 
+def _normalize(df):
+    """Khali cells ko ek jaisa karta hai (scraper "" deta hai, Excel NaN) taake dedupe sahi chale."""
+    df = df.copy()
+    if "Seq#" in df.columns:
+        df["Seq#"] = df["Seq#"].astype(str)
+    for c in df.columns:
+        if df[c].dtype == object or str(df[c].dtype) == "str":
+            df[c] = df[c].replace("", np.nan)
+    return df
+
+
 def merge_into_master(daily_df, source_file_name):
-    daily_df = daily_df.copy()
+    daily_df = _normalize(daily_df)
     daily_df['Original_Row_No'] = range(1, len(daily_df) + 1)
     daily_df['Source_File'] = source_file_name
     daily_df['File_Order'] = int(datetime.datetime.now().timestamp())
 
     if os.path.exists(MASTER_FILE):
-        master_df = pd.read_excel(MASTER_FILE)
+        master_df = _normalize(pd.read_excel(MASTER_FILE))
         master_df = master_df.drop(columns=['Sr_No'], errors='ignore')
         combined_df = pd.concat([master_df, daily_df], ignore_index=True)
     else:
