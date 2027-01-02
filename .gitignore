@@ -1,5 +1,3 @@
-combined_data.xlsx
-combined_data_tmp.xlsx
-combined_data.tmp.xlsx
+*.xlsx
 *.tmp
 __pycache__/

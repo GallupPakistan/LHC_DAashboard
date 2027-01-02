@@ -7,6 +7,7 @@ from plotly.subplots import make_subplots
 import numpy as np
 from datetime import datetime
 import warnings
+from pathlib import Path
 warnings.filterwarnings('ignore')
 
 # ─────────────────────────────────────────────
@@ -239,7 +240,7 @@ def show_chart(fig):
 
         # Leave empty space after the longest bar for its value label
         if any(t.textposition == "outside" for t in bars):
-            top = max(max(t.x if horizontal else t.y) for t in bars)
+            top = max((v for t in bars for v in (t.x if horizontal else t.y)), default=0) or 1
             if horizontal:
                 fig.update_xaxes(range=[0, top * 1.4])
             else:
@@ -258,17 +259,47 @@ def show_chart(fig):
 # ─────────────────────────────────────────────
 # DATA LOADING & PREPROCESSING
 # ─────────────────────────────────────────────
-@st.cache_resource(show_spinner="Loading court data…")
-def load_data():
-    # cache_resource: ek hi shared copy (cache_data har rerun par poora df copy karta tha)
-    # NOTE: df ko kabhi in-place modify mat karein.
-    import os
-    if os.path.exists("combined_data.parquet"):
-        return pd.read_parquet("combined_data.parquet")
-    from prep_data import build            # fallback: pehli dafa xlsx se
-    return build(pd.read_excel("combined_data.xlsx"))
+CASES_FOLDER = Path(__file__).resolve().parent / "data" / "lahore" / "cases"
+COLUMN_NAMES = {"City": "Court Location", "Date": "Hearing Date", "Bench_Type": "Bench Type",
+                "List_Type": "Legends", "Case_No": "Case#", "Lawyers": "Lawyer",
+                "Category_Group": "Cat_Group"}
 
-df = load_data()
+
+@st.cache_resource(show_spinner="Loading court data…", max_entries=2)
+def load_data(months, mtimes):
+    """-> (df, df_judge). df_judge mein har judge ki alag row hai (do judges ka bench = dono ke khate mein)."""
+    # cache_resource: ek hi shared copy. NOTE: in dono ko kabhi in-place modify mat karein.
+    cols = ["City", "Date", "Judges", "Bench_Type", "Court", "List_Type", "Case_No", "Main_Case_No",
+            "Is_Application", "Category", "Category_Group", "Title", "Lawyers", "Remark_Group"]
+    d = pd.concat([pd.read_parquet(CASES_FOLDER / f"{m}.parquet", columns=cols) for m in months],
+                  ignore_index=True).rename(columns=COLUMN_NAMES)
+    d["Hearing Day"] = d["Hearing Date"].dt.day_name()
+    d["YearMonth"] = d["Hearing Date"].dt.strftime("%Y-%m")
+    d["Justice_Short"] = d["Judges"].str.replace(r"(?:^|(?<=& ))(?:Mr\. )?Justice ", "", regex=True)
+    d["Case_Key"] = d["Court Location"] + "|" + d["Main_Case_No"]      # number shehron mein dohraye jate hain
+    d = d.drop(columns=["Judges", "Main_Case_No"])
+    for c in ["Hearing Day", "YearMonth", "Court Location", "Bench Type", "Court", "Legends", "Category",
+              "Cat_Group", "Remark_Group"]:
+        d[c] = d[c].astype("category")
+    dj = d[["Hearing Date", "Court Location", "Court", "Legends", "Cat_Group", "Title", "Case#", "Case_Key",
+            "Justice_Short"]].copy()
+    dj["Justice_Short"] = dj["Justice_Short"].str.split(" & ")
+    dj = dj.explode("Justice_Short")
+    dj["Justice_Short"] = dj["Justice_Short"].astype("category")
+    d["Justice_Short"] = d["Justice_Short"].astype("category")
+    return d, dj
+
+
+all_months = sorted((p.stem for p in CASES_FOLDER.glob("*.parquet")), reverse=True)
+if not all_months:
+    st.error("data/lahore/cases folder mein koi data nahi mila.")
+    st.stop()
+with st.sidebar:
+    n_months = st.selectbox("Data Period", [3, 6, 12, 24, 0], index=2,
+                            format_func=lambda n: "All data" if n == 0 else f"Last {n} months")
+months = tuple(sorted(all_months[:n_months] if n_months else all_months))
+df, df_judge = load_data(months, tuple((CASES_FOLDER / f"{m}.parquet").stat().st_mtime for m in months))
+
 
 # ─────────────────────────────────────────────
 # SIDEBAR FILTERS
@@ -305,13 +336,14 @@ with st.sidebar:
     )
 
     st.markdown("---")
-    st.markdown("""
+    period = f"{date_min:%d %b %Y} – {date_max:%d %b %Y}"
+    st.markdown(f"""
     <div style='font-size:0.68rem; color:#6A7A9B; line-height:1.7;'>
     📊 <b style='color:#C9A84C;'>Data Source</b><br>
     Lahore High Court<br>
     data.lhc.gov.pk<br><br>
     🗓 <b style='color:#C9A84C;'>Period</b><br>
-    Feb – Mar 2026<br><br>
+    {period}<br><br>
     🏢 <b style='color:#C9A84C;'>By</b><br>
     Gallup Pakistan<br>Digital Analytics
     </div>
@@ -329,6 +361,10 @@ if len(sel_dates) == 2:
     d1 = pd.Timestamp(sel_dates[0])
     d2 = pd.Timestamp(sel_dates[1])
     fdf = fdf[(fdf["Hearing Date"] >= d1) & (fdf["Hearing Date"] <= d2)]
+if fdf.empty:
+    st.warning("In filters par koi case nahi mila.")
+    st.stop()
+fdf_judge = df_judge if len(fdf) == len(df) else df_judge[df_judge.index.isin(fdf.index)]
 
 # ─────────────────────────────────────────────
 # HEADER
@@ -351,9 +387,8 @@ st.markdown(f"""
 # ─────────────────────────────────────────────
 # KPI CARDS
 # ─────────────────────────────────────────────
-total_cases   = fdf["Case#"].nunique()
-total_justices= fdf["Justice_Short"].nunique()
-total_lawyers = len(set(",".join(fdf["Lawyer"].fillna("")).split(","))) 
+total_cases   = fdf["Case_Key"].nunique()
+total_justices= fdf_judge["Justice_Short"].nunique()
 total_courts  = fdf["Court"].nunique()
 cities_count  = fdf["Court Location"].nunique()
 avg_daily     = int(fdf.groupby("Hearing Date").size().mean()) if len(fdf) > 0 else 0
@@ -363,12 +398,12 @@ st.markdown(f"""
   <div class="kpi-card">
     <div class="kpi-label">📁 Total Cases</div>
     <div class="kpi-value">{total_cases:,}</div>
-    <div class="kpi-sub">Unique case numbers</div>
+    <div class="kpi-sub">Unique cases, applications not counted separately</div>
   </div>
   <div class="kpi-card green">
     <div class="kpi-label">👨‍⚖️ Justices</div>
     <div class="kpi-value">{total_justices}</div>
-    <div class="kpi-sub">Active benches</div>
+    <div class="kpi-sub">Active judges</div>
   </div>
   <div class="kpi-card navy">
     <div class="kpi-label">🏛️ Courts</div>
@@ -600,16 +635,17 @@ with tabs[1]:
         if city_f  != "All": day_df = day_df[day_df["Court Location"] == city_f]
         if bench_f != "All": day_df = day_df[day_df["Bench Type"] == bench_f]
 
+        day_judges = fdf_judge[fdf_judge.index.isin(day_df.index)]
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Total Cases", f"{len(day_df):,}")
         m2.metric("Courts Active", f"{day_df['Court'].nunique()}")
-        m3.metric("Justices on Bench", f"{day_df['Justice_Short'].nunique()}")
+        m3.metric("Justices on Bench", f"{day_judges['Justice_Short'].nunique()}")
         m4.metric("Stay Matters", f"{len(day_df[day_df['Legends']=='Stay Matters']):,}")
 
         cl1, cl2 = st.columns(2)
         with cl1:
-            st.markdown('<div class="section-title">Cases by Court Room</div>', unsafe_allow_html=True)
-            court_day = day_df["Justice_Short"].value_counts().head(15).reset_index()
+            st.markdown('<div class="section-title">Cases by Judge</div>', unsafe_allow_html=True)
+            court_day = day_judges["Justice_Short"].astype(str).value_counts().head(15).reset_index()
             court_day.columns = ["Justice", "Cases"]
             fig_cd = px.bar(court_day, y="Justice", x="Cases", orientation="h",
                             color="Cases", color_continuous_scale=[[0,"#C8D4E8"],[1,NAVY]],
@@ -643,9 +679,9 @@ with tabs[1]:
 with tabs[2]:
     st.markdown('<div class="section-title">⚖️ Judicial Workload & Performance</div>', unsafe_allow_html=True)
 
-    judge_df = fdf.groupby("Justice_Short").agg(
+    judge_df = fdf_judge.groupby("Justice_Short").agg(
         Total_Cases=("Case#", "count"),
-        Unique_Cases=("Case#", "nunique"),
+        Unique_Cases=("Case_Key", "nunique"),
         Hearing_Days=("Hearing Date", "nunique"),
         Cities=("Court Location", "nunique"),
         Stay_Matters=("Legends", lambda x: (x=="Stay Matters").sum()),
@@ -685,7 +721,7 @@ with tabs[2]:
 
     st.markdown('<div class="section-title">Judge-wise Case Category Distribution (Top 10)</div>', unsafe_allow_html=True)
     top10_j = judge_df.nlargest(10, "Total_Cases")["Justice_Short"].tolist()
-    jcat = fdf[fdf["Justice_Short"].isin(top10_j)].groupby(["Justice_Short","Cat_Group"]).size().reset_index(name="Count")
+    jcat = fdf_judge[fdf_judge["Justice_Short"].isin(top10_j)].groupby(["Justice_Short","Cat_Group"]).size().reset_index(name="Count")
     fig_jcat = px.bar(jcat, x="Justice_Short", y="Count", color="Cat_Group",
                       barmode="stack", color_discrete_sequence=PALETTE,
                       labels={"Justice_Short": "Justice", "Count": "Cases", "Cat_Group": "Category"})
@@ -694,7 +730,9 @@ with tabs[2]:
     show_chart(fig_jcat)
 
     st.markdown('<div class="section-title">Most Repeatedly Heard Cases (Per Justice)</div>', unsafe_allow_html=True)
-    rep_cases = fdf.groupby(["Title", "Justice_Short"]).size().reset_index(name="Hearings")
+    # ek din mein ek case ki kai applications = ek hi hearing
+    rep_cases = (fdf_judge.groupby(["Title", "Justice_Short"])["Hearing Date"].nunique()
+                 .reset_index(name="Hearings"))
     rep_cases = rep_cases.nlargest(15, "Hearings")
     rep_cases["Short_Title"] = rep_cases["Title"]
     fig_rep = px.bar(rep_cases, y="Short_Title", x="Hearings", orientation="h",
@@ -784,8 +822,8 @@ with tabs[3]:
     # ── Which judge hears most Writ Petitions
     st.markdown('<div class="section-title">Which Judge Hears Most Writ Petitions</div>', unsafe_allow_html=True)
 
-    writ_judge = fdf[fdf["Cat_Group"] == "Writ Petition"].groupby("Justice_Short").size().reset_index(name="Writ_Cases")
-    all_judge  = fdf.groupby("Justice_Short").size().reset_index(name="Total_Cases")
+    writ_judge = fdf_judge[fdf_judge["Cat_Group"] == "Writ Petition"].groupby("Justice_Short").size().reset_index(name="Writ_Cases")
+    all_judge  = fdf_judge.groupby("Justice_Short").size().reset_index(name="Total_Cases")
     judge_writ = writ_judge.merge(all_judge, on="Justice_Short")
     judge_writ["Writ_Pct"] = (judge_writ["Writ_Cases"] / judge_writ["Total_Cases"] * 100).round(1)
     judge_writ = judge_writ.sort_values("Writ_Cases", ascending=False).head(20)
@@ -937,11 +975,12 @@ with tabs[4]:
         show_chart(fig_bc)
 
     st.markdown('<div class="section-title">Top 15 Busiest Courts</div>', unsafe_allow_html=True)
-    court_load = fdf.groupby(["Court Location","Court"]).agg(
-        Cases=("Case#","count"),
+    court_load = fdf_judge.groupby(["Court Location","Court"]).agg(
         Justices=("Justice_Short","nunique"),
         Hearing_Days=("Hearing Date","nunique")
     ).reset_index()
+    court_load = court_load.merge(
+        fdf.groupby(["Court Location","Court"]).size().reset_index(name="Cases"), on=["Court Location","Court"])
     court_load["Cases_Per_Day"] = (court_load["Cases"]/court_load["Hearing_Days"]).round(1)
     top_courts = court_load.nlargest(15,"Cases")
     top_courts["Short_Court"] = top_courts["Court"]
@@ -971,13 +1010,14 @@ with tabs[5]:
 
     city_summary = fdf.groupby("Court Location").agg(
         Total_Cases=("Case#","count"),
-        Unique_Cases=("Case#","nunique"),
-        Justices=("Justice_Short","nunique"),
+        Unique_Cases=("Case_Key","nunique"),
         Courts=("Court","nunique"),
         Hearing_Days=("Hearing Date","nunique"),
         Stay=("Legends", lambda x: (x=="Stay Matters").sum()),
         Old=("Legends",  lambda x: (x=="Old Cause List").sum()),
     ).reset_index()
+    city_summary["Justices"] = city_summary["Court Location"].map(
+        fdf_judge.groupby("Court Location")["Justice_Short"].nunique()).astype(int)
     city_summary["Avg_Daily"] = (city_summary["Total_Cases"]/city_summary["Hearing_Days"]).round(0)
     city_summary["Stay_Pct"] = (city_summary["Stay"]/city_summary["Total_Cases"]*100).round(1)
 
@@ -1033,16 +1073,14 @@ with tabs[5]:
 # ══════════════════════════════════════════════
 with tabs[6]:
     st.markdown('<div class="section-title">👨‍💼 Lawyer Activity Intelligence</div>', unsafe_allow_html=True)
-    st.markdown('<div class="alert-box">⚠️ Lawyer data may include multiple lawyers per row. Counts reflect case appearances, not unique individuals.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="alert-box">⚠️ Counts reflect case appearances. Har wakeel alag gina gaya hai; ek naam ke do wakeel alag nahi ho sakte.</div>', unsafe_allow_html=True)
 
     lawyer_exp = fdf[["Lawyer","Court Location","Cat_Group","Legends","Hearing Date","Justice_Short"]].copy()
     lawyer_exp = lawyer_exp.dropna(subset=["Lawyer"])
     lawyer_exp = lawyer_exp[lawyer_exp["Lawyer"].str.strip() != ""]
+    lawyer_exp["Primary_Lawyer"] = lawyer_exp["Lawyer"].str.split("; ")     # har wakeel ki alag row
+    lawyer_exp = lawyer_exp.explode("Primary_Lawyer", ignore_index=True)
 
-    # Simple single-lawyer extraction (first named lawyer per row)
-    lawyer_exp["Primary_Lawyer"] = lawyer_exp["Lawyer"].apply(
-        lambda x: str(x).split("]")[-1].strip() if "]" in str(x) else str(x).split(",")[0].strip()
-    )
     lawyer_exp["Primary_Lawyer"] = lawyer_exp["Primary_Lawyer"].str.strip()
     lawyer_exp = lawyer_exp[lawyer_exp["Primary_Lawyer"].str.len() > 2]
 
@@ -1113,7 +1151,7 @@ with tabs[7]:
     with sc2:
         party_query = st.text_input("Party / Title", placeholder="e.g. Collector of Customs")
     with sc3:
-        justice_query = st.selectbox("Justice", ["All"] + sorted(fdf["Justice_Short"].dropna().unique().tolist()))
+        justice_query = st.selectbox("Justice", ["All"] + sorted(fdf_judge["Justice_Short"].dropna().unique().tolist()))
 
     s_city   = st.selectbox("City", ["All"] + sorted(fdf["Court Location"].unique().tolist()), key="s_city")
     s_legend = st.selectbox("Cause List", ["All"] + sorted(fdf["Legends"].unique().tolist()), key="s_leg")
@@ -1124,7 +1162,7 @@ with tabs[7]:
     if party_query:
         result_df = result_df[result_df["Title"].fillna("").str.contains(party_query, case=False, na=False)]
     if justice_query != "All":
-        result_df = result_df[result_df["Justice_Short"] == justice_query]
+        result_df = result_df[result_df["Justice_Short"].astype(str).str.split(" & ").map(lambda b: justice_query in b)]
     if s_city != "All":
         result_df = result_df[result_df["Court Location"] == s_city]
     if s_legend != "All":
@@ -1144,7 +1182,8 @@ with tabs[7]:
         )
 
         # Repeated hearings
-        repeat = result_df.groupby(["Case#","Title"]).size().reset_index(name="Hearing Count")
+        repeat = (result_df[~result_df["Is_Application"]].groupby(["Court Location","Case#","Title"], observed=True)
+                  ["Hearing Date"].nunique().reset_index(name="Hearing Count"))
         repeat = repeat[repeat["Hearing Count"] > 1].sort_values("Hearing Count", ascending=False)
         if len(repeat):
             st.markdown('<div class="section-title">⚠️ Repeatedly Heard Cases (Possible Delays)</div>', unsafe_allow_html=True)
@@ -1161,7 +1200,7 @@ st.markdown(f"""
   ⚖️ <b style='color:#1B2B4B;'>Lahore High Court Analytics Dashboard</b> &nbsp;|&nbsp;
   Gallup Pakistan Digital Analytics &nbsp;|&nbsp;
   Data: data.lhc.gov.pk &nbsp;|&nbsp;
-  Period: Feb–Mar 2026 &nbsp;|&nbsp;
+  Period: {period} &nbsp;|&nbsp;
   {len(df):,} total records
 </div>
 """, unsafe_allow_html=True)
